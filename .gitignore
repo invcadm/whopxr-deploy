@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+emails_pool.txt
+settings.json
+credits.json
+local.db
+sardine_signals.json
+sardine_device.json
+whop/accounts.jsonl
+proxies.json
+claude/session.json
+claude/claude_sessions.json

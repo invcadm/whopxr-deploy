@@ -1,0 +1,22 @@
+# Python 3.12+ notes:
+#   aiohttp 3.8 has no cp312 wheels — pip falls back to a source build and the
+#   Cython compile fails, which aborts the whole install. 3.9.5+ ships wheels
+#   for 3.12/3.13.
+#   aiogram 2.25.2 pins aiohttp<3.9 in its metadata, so pip's resolver refuses
+#   the combination. Install aiogram with --no-deps (deploy_vps.py does this)
+#   and pull its own deps (Babel, certifi, magic-filter) explicitly — 2.25.2
+#   runs fine on aiohttp 3.9+/3.13.
+aiohttp>=3.9.5,<4
+aiogram>=2.25,<3
+Babel>=2.9.1,<2.10.0
+certifi>=2021.10.8
+magic-filter>=1.0.9
+requests>=2.28.0,<3.0
+fake-useragent>=1.5.0
+curl_cffi>=0.7.0
+pymysql>=1.1.0
+cachetools>=5.3.0
+beautifulsoup4>=4.12.0
+pycryptodome>=3.20.0
+rich>=13.0.0
+playwright>=1.40.0
