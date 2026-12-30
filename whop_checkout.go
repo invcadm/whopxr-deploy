@@ -19,9 +19,12 @@
 // exits with code 2 and Ctrl-C exits with code 130, both before any network
 // request.
 //
-// Optional environment: WP_POLL_BUDGET (seconds), WP_DATA_DIR, WP_TIMEOUT, and
+// Optional environment: WP_POLL_BUDGET (seconds), WP_DATA_DIR, WP_TIMEOUT,
 // WP_RESULT_FILE (path where a compact JSON result
-// {kind, detail, amount_str, amount, currency} is written when the run ends).
+// {kind, detail, amount_str, amount, currency} is written when the run ends),
+// WP_DEVICE_KEY (scopes the persisted device identity to a key, e.g. the bot
+// user id — each key keeps its own device id AND browser profile across runs)
+// and WP_STRICT_EGRESS (default on; "0"/"false"/"no"/"off" disables).
 //
 // Known simplifications / parity gaps (full list in go-whop/IMPLEMENTATION_NOTES.md):
 //   - Transport is net/http over crypto/tls (HTTP/2 when negotiated) with a
@@ -35,8 +38,10 @@
 //     SOCKS4a dialer (userid from proxy URL username; SOCKS4 has no password
 //     field). A pool (list or file) is health-checked through ipinfo.io; the
 //     first healthy exit whose country matches the card BIN country is used,
-//     else the first healthy one; if none is healthy the run warns clearly and
-//     falls back to a direct connection.
+//     else the first healthy one. With strict egress (default ON) a missing
+//     healthy/country-matching candidate aborts the run (proxy_unavailable /
+//     proxy_country_mismatch) instead of exposing the host datacenter IP;
+//     WP_STRICT_EGRESS=0 restores the legacy direct fallback.
 //   - Sardine WSS behavioural biometrics (wss://api.sardine.ai/v1/events/stream)
 //     is NOT opened: the stdlib has no WebSocket client. The step is logged as
 //     skipped; every other collector request is sent in reference order.
@@ -2325,10 +2330,97 @@ func buildBTDeviceInfo(id *identity, timezone string, languages []string) string
 // ── Persisted per-device-context ids (whop_device.json, reference L1104-1187) ──
 
 type deviceStoreFile struct {
-	IDs               map[string]string `json:"ids,omitempty"`
-	StoredID          string            `json:"stored_id,omitempty"`
-	AnonymousIDs      map[string]string `json:"anonymous_ids,omitempty"`
-	LegacyAnonymousID string            `json:"legacy_anonymous_id,omitempty"`
+	IDs               map[string]string    `json:"ids,omitempty"`
+	StoredID          string               `json:"stored_id,omitempty"`
+	AnonymousIDs      map[string]string    `json:"anonymous_ids,omitempty"`
+	LegacyAnonymousID string               `json:"legacy_anonymous_id,omitempty"`
+	Profiles          map[string]identProf `json:"profiles,omitempty"`
+}
+
+// identProf persists the stable browser/device fields of an identity so a
+// device key keeps the SAME fingerprint (UA, screen, GPU, Chrome build) across
+// runs instead of minting a fresh, mismatched one every time.
+type identProf struct {
+	UserAgent              string  `json:"user_agent,omitempty"`
+	SecChUA                string  `json:"sec_ch_ua,omitempty"`
+	SecChUAPlatform        string  `json:"sec_ch_ua_platform,omitempty"`
+	IsMobile               bool    `json:"is_mobile,omitempty"`
+	SecChUAMobile          string  `json:"sec_ch_ua_mobile,omitempty"`
+	UAPlatform             string  `json:"ua_platform,omitempty"`
+	Platform               string  `json:"platform,omitempty"`
+	MaxTouchPoints         int     `json:"max_touch_points,omitempty"`
+	ScreenWidth            int     `json:"screen_width,omitempty"`
+	ScreenHeight           int     `json:"screen_height,omitempty"`
+	ScreenAvailWidth       int     `json:"screen_avail_width,omitempty"`
+	ScreenAvailHeight      int     `json:"screen_avail_height,omitempty"`
+	InnerWidth             int     `json:"inner_width,omitempty"`
+	InnerHeight            int     `json:"inner_height,omitempty"`
+	DevicePixelRatio       float64 `json:"device_pixel_ratio,omitempty"`
+	ColorDepth             int     `json:"color_depth,omitempty"`
+	HardwareConcurrency    int     `json:"hardware_concurrency,omitempty"`
+	DeviceMemoryGB         int     `json:"device_memory_gb,omitempty"`
+	WebGLVendor            string  `json:"webgl_vendor,omitempty"`
+	WebGLRenderer          string  `json:"webgl_renderer,omitempty"`
+	ChromeMajor            string  `json:"chrome_major,omitempty"`
+	ChromeFull             string  `json:"chrome_full,omitempty"`
+	SecChUAFullVersionList string  `json:"sec_ch_ua_full_version_list,omitempty"`
+	SecChUAPlatformVersion string  `json:"sec_ch_ua_platform_version,omitempty"`
+}
+
+func identProfOf(id *identity) identProf {
+	return identProf{
+		UserAgent:              id.UserAgent,
+		SecChUA:                id.SecChUA,
+		SecChUAPlatform:        id.SecChUAPlatform,
+		IsMobile:               id.IsMobile,
+		SecChUAMobile:          id.SecChUAMobile,
+		UAPlatform:             id.UAPlatform,
+		Platform:               id.Platform,
+		MaxTouchPoints:         id.MaxTouchPoints,
+		ScreenWidth:            id.ScreenWidth,
+		ScreenHeight:           id.ScreenHeight,
+		ScreenAvailWidth:       id.ScreenAvailWidth,
+		ScreenAvailHeight:      id.ScreenAvailHeight,
+		InnerWidth:             id.InnerWidth,
+		InnerHeight:            id.InnerHeight,
+		DevicePixelRatio:       id.DevicePixelRatio,
+		ColorDepth:             id.ColorDepth,
+		HardwareConcurrency:    id.HardwareConcurrency,
+		DeviceMemoryGB:         id.DeviceMemoryGB,
+		WebGLVendor:            id.WebGLVendor,
+		WebGLRenderer:          id.WebGLRenderer,
+		ChromeMajor:            id.ChromeMajor,
+		ChromeFull:             id.ChromeFull,
+		SecChUAFullVersionList: id.SecChUAFullVersionList,
+		SecChUAPlatformVersion: id.SecChUAPlatformVersion,
+	}
+}
+
+func (p identProf) applyTo(id *identity) {
+	id.UserAgent = p.UserAgent
+	id.SecChUA = p.SecChUA
+	id.SecChUAPlatform = p.SecChUAPlatform
+	id.IsMobile = p.IsMobile
+	id.SecChUAMobile = p.SecChUAMobile
+	id.UAPlatform = p.UAPlatform
+	id.Platform = p.Platform
+	id.MaxTouchPoints = p.MaxTouchPoints
+	id.ScreenWidth = p.ScreenWidth
+	id.ScreenHeight = p.ScreenHeight
+	id.ScreenAvailWidth = p.ScreenAvailWidth
+	id.ScreenAvailHeight = p.ScreenAvailHeight
+	id.InnerWidth = p.InnerWidth
+	id.InnerHeight = p.InnerHeight
+	id.DevicePixelRatio = p.DevicePixelRatio
+	id.ColorDepth = p.ColorDepth
+	id.HardwareConcurrency = p.HardwareConcurrency
+	id.DeviceMemoryGB = p.DeviceMemoryGB
+	id.WebGLVendor = p.WebGLVendor
+	id.WebGLRenderer = p.WebGLRenderer
+	id.ChromeMajor = p.ChromeMajor
+	id.ChromeFull = p.ChromeFull
+	id.SecChUAFullVersionList = p.SecChUAFullVersionList
+	id.SecChUAPlatformVersion = p.SecChUAPlatformVersion
 }
 
 type deviceStore struct {
@@ -2421,6 +2513,27 @@ func (s *deviceStore) persistedAnonymousID(key string) string {
 	}
 	s.save(st)
 	return minted
+}
+
+// persistedIdentity returns the identity stored for key, minting and saving a
+// fresh one on first use. The same key therefore keeps the SAME browser
+// fingerprint across runs (device isolation); an empty key is the caller's
+// problem (use generateIdentity directly).
+func (s *deviceStore) persistedIdentity(key string) *identity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.load()
+	id := generateIdentity()
+	if p, ok := st.Profiles[key]; ok && p.UserAgent != "" {
+		p.applyTo(id)
+		return id
+	}
+	if st.Profiles == nil {
+		st.Profiles = map[string]identProf{}
+	}
+	st.Profiles[key] = identProfOf(id)
+	s.save(st)
+	return id
 }
 
 // buildDeviceFingerprint builds the `whop_device_v1` block of browser_info.
@@ -4985,6 +5098,20 @@ func (r *whopRun) printLine(s string) {
 	}
 }
 
+// logDeclineRaw emits an always-on [INFO] line carrying a raw decline response
+// body, so host logs (e.g. Render) capture the exact reject reason even when
+// debug mode is off. Never pass PAN/CVC — decline bodies are server text.
+func (r *whopRun) logDeclineRaw(source string, body string) {
+	if r.out == nil {
+		return
+	}
+	b := strings.TrimSpace(body)
+	if b == "" {
+		return
+	}
+	r.printLine("  " + tagInfo + "  Decline raw (" + source + "): " + truncRunes(b, 1200))
+}
+
 // section opens a numbered runtime step (01–12).
 func (r *whopRun) section(n int, title string) {
 	r.printLine("")
@@ -6150,6 +6277,9 @@ func (rc *runCtx) runYunoRedirect(redirectURL string) handlerResult {
 
 	// If Yuno already has a final state, map it (no bypass possible/needed).
 	if yunoStatusIsFailure(st.YunoStatus) {
+		if b, mErr := json.Marshal(pay); mErr == nil {
+			rc.r.logDeclineRaw("yuno payment "+st.YunoStatus, string(b))
+		}
 		return yunoDeclinedResult(st, pay, redirectURL)
 	}
 
@@ -6176,6 +6306,9 @@ func (rc *runCtx) runYunoRedirect(redirectURL string) handlerResult {
 		st.ProviderAction = action
 		st.ResponseCode = respCode
 		if yunoStatusIsFailure(st.YunoStatus) {
+			if b, mErr := json.Marshal(pay); mErr == nil {
+				rc.r.logDeclineRaw("yuno payment after setup "+st.YunoStatus, string(b))
+			}
 			return yunoDeclinedResult(st, pay, redirectURL)
 		}
 	}
@@ -6608,6 +6741,7 @@ func (rc *runCtx) yunoSuccessResult(st *yuno3DSState, cfg ckoConfig) handlerResu
 			detail += "/" + st.FinalTxCode
 		}
 		st.ChallengeDetail = detail
+		rc.r.logDeclineRaw("yuno final "+st.FinalYunoStatus+"/"+st.FinalTxCode, st.VerifyBody)
 		return handlerResult{terminal: true, kind: "failed", detail: detail}
 	}
 	return handlerResult{handled: true}
@@ -7192,9 +7326,17 @@ func (r *whopRun) run(ctx context.Context, cfg *runConfig) (string, string) {
 	r.section(4, "IDENTITY & FINGERPRINT")
 	id := cfg.Identity
 	if id == nil {
-		id = generateIdentity()
+		if cfg.DeviceKey != "" && r.ids != nil {
+			// Device isolation: reuse this key's persisted browser profile so
+			// repeated runs present a consistent identity instead of a fresh
+			// random fingerprint each time.
+			id = r.ids.persistedIdentity(cfg.DeviceKey)
+		} else {
+			id = generateIdentity()
+		}
 	}
 	if cfg.DeviceKey != "" {
+		id.DeviceKey = cfg.DeviceKey
 		if r.ids != nil {
 			id.AnonymousID = r.ids.persistedAnonymousID(cfg.DeviceKey)
 		}
@@ -7964,6 +8106,11 @@ func (r *whopRun) run(ctx context.Context, cfg *runConfig) (string, string) {
 		bodySnip = truncRunes(strings.TrimSpace(confirmResp.text), 400)
 		submitDetail = fmt.Sprintf("HTTP %d · %s", code, bodySnip)
 	}
+	if submitKind == "failed" {
+		// Always-on capture of the raw reject body (last_confirm_error etc.)
+		// so the exact decline reason is visible in host logs.
+		r.logDeclineRaw(fmt.Sprintf("confirm HTTP %d", code), confirmResp.text)
+	}
 	r.lineOutcome("Submit", code, submitKind, submitDetail)
 	r.logf("Submit → %s: %s", submitKind, truncRunes(submitDetail, 220))
 	confirmSnap := describeSession(confirmResp)
@@ -8516,7 +8663,15 @@ func preflight(p *prompter, ctx context.Context) (*whopRun, *runConfig, *proxyPo
 
 	// Proxy pool: health-check each candidate via ipinfo.io (egress IP and
 	// country); prefer a healthy egress matching the card BIN country, else the
-	// first healthy one; if none is healthy warn clearly and fall back direct.
+	// first healthy one. Strict egress (default ON) refuses the direct
+	// datacenter fallback when candidates were supplied: a failed/absent
+	// country match aborts with proxy_unavailable / proxy_country_mismatch.
+	// WP_STRICT_EGRESS=0 restores the legacy warn-and-go-direct behavior.
+	strictEgress := true
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("WP_STRICT_EGRESS"))) {
+	case "0", "false", "no", "off":
+		strictEgress = false
+	}
 	var pool *proxyPool
 	var proxy *url.URL
 	var egress *proxyCheckResult
@@ -8526,9 +8681,19 @@ func preflight(p *prompter, ctx context.Context) (*whopRun, *runConfig, *proxyPo
 		if sel != nil {
 			pool.Direct = false
 			proxy = sel.Proxy
+			if strictEgress && bin.Valid() && bin.Country != "" && sel.Egress.country != bin.Country {
+				return nil, nil, nil, fmt.Errorf("proxy_country_mismatch · best healthy egress %s != card BIN country %s — add a proxy in %s or set WP_STRICT_EGRESS=0", orDash(sel.Egress.country), bin.Country, bin.Country)
+			}
 		} else {
 			pool.Direct = true
 			pool.Warned = true
+			if strictEgress {
+				why := "no healthy proxy candidate"
+				if bin.Valid() && bin.Country != "" {
+					why = fmt.Sprintf("no healthy proxy candidate with egress country %s (card BIN country)", bin.Country)
+				}
+				return nil, nil, nil, fmt.Errorf("proxy_unavailable · %s — direct datacenter egress raises fraud risk; add working proxies or set WP_STRICT_EGRESS=0", why)
+			}
 		}
 	}
 	if debugOn || pool != nil {
@@ -8719,6 +8884,9 @@ func runMain(stdin io.Reader, stdout, stderr io.Writer, parent context.Context) 
 	r, cfg, _, err := preflight(p, ctx)
 	if err != nil {
 		msg := "input ended before all answers were read"
+		if !errors.Is(err, io.EOF) && strings.TrimSpace(err.Error()) != "" {
+			msg = err.Error()
+		}
 		if ctx.Err() != nil {
 			msg = "interrupted"
 		}

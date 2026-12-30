@@ -3707,6 +3707,10 @@ def _wp_filter_go_line(raw: str) -> str | None:
             return None
         return f"[DEBUG] {body[:180]}"
     label = " OK " if tag == "OK" else tag
+    # Go engine always-on decline capture lines: keep the full raw body so the
+    # exact reject reason (last_confirm_error etc.) lands in Render logs.
+    if body.startswith("Decline raw"):
+        return f"[{label}] {body[:1500]}"
     return f"[{label}] {body[:200]}"
 
 
@@ -3874,6 +3878,10 @@ def _wp_run_go_checkout(checkout_id: str, card_raw: str, email: str, proxy_input
     env["WP_POLL_BUDGET"] = str(budget)
     env["WP_DATA_DIR"] = _WP_SRC_DIR
     env["WP_RESULT_FILE"] = result_path
+    # Device isolation: each bot user gets their own persisted device id AND
+    # browser profile (WP_DEVICE_KEY), so repeated runs from the same user
+    # present a consistent identity instead of a shared/mismatched one.
+    env["WP_DEVICE_KEY"] = f"u{uid}"
     popen_kwargs = dict(
         cwd=_WP_SRC_DIR, env=env,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
